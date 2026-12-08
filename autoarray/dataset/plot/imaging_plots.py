@@ -4,6 +4,67 @@ from typing import Optional
 from autoarray.plot.utils import subplots, subplot_save, conf_subplot_figsize, tight_layout
 
 
+# A noise-map value this many times the dataset's typical (10th-percentile) noise is taken to be a
+# noise-scaled pixel. `Imaging.apply_noise_scaling` sets such pixels to `noise_value` (1e8 by default),
+# while the real noise of an imaging dataset rarely spans more than ~100x across a stamp, so the
+# two populations are separated by many orders of magnitude and the factor is not delicate.
+NOISE_SCALED_FACTOR = 1.0e3
+
+
+def noise_scaled_pixels_from(dataset, factor: float = NOISE_SCALED_FACTOR):
+    """
+    The pixels of ``dataset`` whose noise-map has been noise-scaled, as a native-shaped boolean
+    array (True = noise-scaled), for display only.
+
+    ``Imaging.apply_noise_scaling`` keeps masked-out regions (typically contaminating galaxies) in
+    the dataset but gives them a huge noise value (1e8 by default) and zero data, so they carry no
+    weight in the likelihood. Plotted as they are, those values set the noise-map's colour scale:
+    every real noise value then shares the bottom colour and the panel shows nothing but the
+    scaled regions. They are found here from the noise-map alone, so datasets scaled elsewhere
+    (or loaded from FITS after scaling) are handled too: a pixel is flagged when its noise exceeds
+    ``factor`` times the 10th percentile of the dataset's finite, positive noise values. The
+    percentile, rather than the median, keeps the reference on the real noise even when most of
+    a stamp has been scaled.
+
+    The ``signal_to_noise_value`` form of noise scaling sets noise values comparable to the real
+    ones; those pixels are not flagged, and need not be, since they do not swamp the colour scale.
+    ``factor=None`` flags nothing.
+    """
+    import numpy as np
+
+    noise = getattr(dataset, "noise_map", None)
+    if noise is None or factor is None:
+        return None
+    try:
+        native = np.asarray(noise.native.array, dtype=float)
+        mask = np.asarray(noise.mask.array, dtype=bool)
+    except AttributeError:
+        return None
+    values = native[~mask]
+    values = values[np.isfinite(values) & (values > 0)]
+    if values.size == 0:
+        return None
+    flagged = (native > factor * np.percentile(values, 10)) & ~mask
+    return flagged if flagged.any() else None
+
+
+def _cut(array, excluded):
+    """
+    A display copy of ``array`` with the ``excluded`` pixels set to NaN, so ``imshow`` leaves them
+    out of the colour scale and draws them in the colormap's bad-value colour. The mask, geometry
+    and therefore the zoom and tick registration of the original are kept. ``array`` itself is
+    never modified.
+    """
+    if excluded is None or array is None:
+        return array
+    import numpy as np
+    from autoarray.structures.arrays.uniform_2d import Array2D
+
+    values = np.array(array.native.array, dtype=float, copy=True)
+    values[excluded] = np.nan
+    return Array2D(values=values, mask=array.mask)
+
+
 def subplot_imaging_dataset(
     dataset,
     output_path: Optional[str] = None,
@@ -15,6 +76,7 @@ def subplot_imaging_dataset(
     positions=None,
     lines=None,
     title_prefix: str = None,
+    cut_noise_scaled: bool = True,
 ):
     """
     3×3 subplot of core ``Imaging`` dataset components.
@@ -45,6 +107,11 @@ def subplot_imaging_dataset(
         Apply log10 normalisation to non-log panels.
     grid, positions, lines
         Optional overlays forwarded to every panel.
+    cut_noise_scaled
+        Leave noise-scaled pixels (see `noise_scaled_pixels_from`) out of the data, noise-map and
+        signal-to-noise panels, drawn in the bad-value colour, so the noise-map's colour scale shows
+        the real noise rather than the 1e8 of the scaled regions. Display only: the dataset is not
+        changed.
     """
     if isinstance(output_format, (list, tuple)):
         output_format = output_format[0]
@@ -53,11 +120,13 @@ def subplot_imaging_dataset(
 
     _pf = (lambda t: f"{title_prefix.rstrip()} {t}") if title_prefix else (lambda t: t)
 
+    excluded = noise_scaled_pixels_from(dataset) if cut_noise_scaled else None
+
     fig, axes = subplots(3, 3, figsize=conf_subplot_figsize(3, 3))
     axes = axes.flatten()
 
     plot_array(
-        dataset.data,
+        _cut(dataset.data, excluded),
         ax=axes[0],
         title=_pf("Data"),
         colormap=colormap,
@@ -67,7 +136,7 @@ def subplot_imaging_dataset(
         lines=lines,
     )
     plot_array(
-        dataset.data,
+        _cut(dataset.data, excluded),
         ax=axes[1],
         title=_pf("Data (log10)"),
         colormap=colormap,
@@ -77,7 +146,7 @@ def subplot_imaging_dataset(
         lines=lines,
     )
     plot_array(
-        dataset.noise_map,
+        _cut(dataset.noise_map, excluded),
         ax=axes[2],
         title=_pf("Noise-Map"),
         colormap=colormap,
@@ -106,7 +175,7 @@ def subplot_imaging_dataset(
         )
 
     plot_array(
-        dataset.signal_to_noise_map,
+        _cut(dataset.signal_to_noise_map, excluded),
         ax=axes[5],
         title=_pf("Signal-To-Noise Map"),
         colormap=colormap,
@@ -190,6 +259,7 @@ def subplot_imaging_dataset_intro(
     stretch: Optional[float] = 0.01,
     radius: Optional[float] = None,
     excluded_pixels=None,
+    cut_noise_scaled: bool = True,
 ):
     """Four-panel introduction: Image, Noise map, Signal-to-noise map and PSF.
 
@@ -210,9 +280,18 @@ def subplot_imaging_dataset_intro(
     deliberately down-weighted neighbours. These pixels, dataset-masked values
     and non-finite measurements use the colormap's standard bad-value colour;
     they do not determine the display scale. No clipping or data mutation.
+    ``cut_noise_scaled`` adds the noise-scaled pixels (`noise_scaled_pixels_from`)
+    to ``excluded_pixels``, so their 1e8 noise does not set the noise map's scale.
     """
     from autoarray.plot.array import plot_array
     from autoarray.plot.utils import apply_labels
+    import numpy as np
+
+    if cut_noise_scaled:
+        scaled = noise_scaled_pixels_from(dataset)
+        if scaled is not None:
+            excluded_pixels = scaled if excluded_pixels is None else (
+                np.asarray(excluded_pixels, dtype=bool) | scaled)
 
     panels = [
         (dataset.data, "Image", stretch, None),
@@ -243,6 +322,7 @@ def subplot_imaging_dataset_list(
     output_filename: str = "dataset_combined",
     output_format=None,
     title_prefix: str = None,
+    cut_noise_scaled: bool = True,
 ):
     """
     n×3 subplot showing core components for each dataset in a list.
@@ -261,6 +341,8 @@ def subplot_imaging_dataset_list(
         File format string or list, e.g. ``"png"`` or ``["png"]``.
     title_prefix
         Optional string prepended (with an automatic space) to every panel title.
+    cut_noise_scaled
+        Leave each dataset's noise-scaled pixels out of its panels (see `subplot_imaging_dataset`).
     """
     if isinstance(output_format, (list, tuple)):
         output_format = output_format[0]
@@ -274,9 +356,10 @@ def subplot_imaging_dataset_list(
     if n == 1:
         axes = [axes]
     for i, dataset in enumerate(dataset_list):
-        plot_array(dataset.data, ax=axes[i][0], title=_pf("Data"))
-        plot_array(dataset.noise_map, ax=axes[i][1], title=_pf("Noise Map"))
-        plot_array(dataset.signal_to_noise_map, ax=axes[i][2], title=_pf("Signal-To-Noise Map"))
+        excluded = noise_scaled_pixels_from(dataset) if cut_noise_scaled else None
+        plot_array(_cut(dataset.data, excluded), ax=axes[i][0], title=_pf("Data"))
+        plot_array(_cut(dataset.noise_map, excluded), ax=axes[i][1], title=_pf("Noise Map"))
+        plot_array(_cut(dataset.signal_to_noise_map, excluded), ax=axes[i][2], title=_pf("Signal-To-Noise Map"))
     tight_layout()
     subplot_save(fig, output_path, output_filename, output_format)
 
