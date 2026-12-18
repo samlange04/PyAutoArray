@@ -140,3 +140,92 @@ def test__plot_inversion_reconstruction__uniform_mesh_grid_lands_on_pixel(
         assert _pixel_value_under(ax, float(draw_x), float(draw_y)) == 1.0
     finally:
         plt.close(fig)
+
+
+@pytest.mark.parametrize("imshow_origin", ["upper", "lower"], indirect=True)
+def test__plot_array__mask_edge_is_contoured_on_pixel_boundary(imshow_origin):
+    mask = aa.Mask2D.all_false(shape_native=(10, 10), pixel_scales=0.1)
+    mask[3, 3] = True
+    array = aa.Array2D(values=np.ones((10, 10)), mask=mask)
+
+    fig, ax = plt.subplots()
+    try:
+        aplt.plot_array(array=array, ax=ax)
+
+        # The auto-derived mask edge is two contour sets (white halo under
+        # black), never the legacy one-dot-per-edge-pixel scatter (s=1).
+        assert not [
+            c
+            for c in ax.collections
+            if hasattr(c, "get_sizes") and np.allclose(c.get_sizes(), 1)
+        ]
+        contours = [c for c in ax.collections if type(c).__name__ == "QuadContourSet"]
+        assert len(contours) == 2
+
+        # A single masked pixel is outlined as the diamond through its edge
+        # midpoints: the contour is registered to the pixel grid. Under
+        # origin="lower" the raster is reflected (PyAutoArray#565), so the
+        # expected centre reflects within the extent the same way.
+        grid = _native_grid(array)
+        y_c, x_c = float(grid[3, 3, 0]), float(grid[3, 3, 1])
+        if imshow_origin == "lower":
+            xmin, xmax, ymin, ymax = ax.images[0].get_extent()
+            y_c = (ymin + ymax) - y_c
+        expected = {
+            (round(x_c + dx, 6), round(y_c + dy, 6))
+            for dx, dy in ((0.05, 0.0), (0.0, 0.05), (-0.05, 0.0), (0.0, -0.05))
+        }
+        verts = {
+            (round(v[0], 6), round(v[1], 6))
+            for c in contours
+            for p in c.get_paths()
+            for v in p.vertices
+        }
+        assert verts == expected
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("imshow_origin", ["upper", "lower"], indirect=True)
+def test__plot_array__explicit_boolean_mask_is_contoured(imshow_origin):
+    values = np.ones((10, 10))
+    mask = np.zeros((10, 10), dtype=bool)
+    mask[3, 3] = True
+
+    fig, ax = plt.subplots()
+    try:
+        aplt.plot_array(array=values, mask=mask, ax=ax)
+
+        contours = [c for c in ax.collections if type(c).__name__ == "QuadContourSet"]
+        assert len(contours) == 2
+
+        # extent=None (pixel-index raster): the constructed pixel frame
+        # registers the contour to imshow under either origin.
+        verts = {
+            (round(v[0], 6), round(v[1], 6))
+            for c in contours
+            for p in c.get_paths()
+            for v in p.vertices
+        }
+        assert verts == {(3.5, 3.0), (3.0, 3.5), (2.5, 3.0), (3.0, 2.5)}
+    finally:
+        plt.close(fig)
+
+
+def test__plot_array__legacy_mask_coordinates_still_scatter():
+    array = _bright_block_array()
+    coords = np.array([[0.15, -0.15], [0.25, -0.25]])
+
+    fig, ax = plt.subplots()
+    try:
+        aplt.plot_array(array=array, mask=coords, ax=ax)
+
+        scatters = [
+            c
+            for c in ax.collections
+            if hasattr(c, "get_sizes") and np.allclose(c.get_sizes(), 1)
+        ]
+        assert len(scatters) == 1
+        assert not [c for c in ax.collections if type(c).__name__ == "QuadContourSet"]
+    finally:
+        plt.close(fig)

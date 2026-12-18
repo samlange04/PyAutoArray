@@ -34,6 +34,7 @@ from autoarray.plot.utils import (
     subplot_save,
     tight_layout,
     auto_mask_edge,
+    auto_mask_array,
     zoom_array,
     numpy_grid,
     numpy_lines,
