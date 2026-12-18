@@ -15,6 +15,7 @@ from autoarray.plot.utils import (
     save_figure,
     zoom_array,
     auto_mask_edge,
+    auto_mask_array,
     numpy_grid,
     numpy_lines,
     numpy_positions,
@@ -83,8 +84,10 @@ def plot_array(
     extent
         ``[xmin, xmax, ymin, ymax]`` spatial extent in data coordinates.
     mask
-        Array of shape ``(N, 2)`` with ``(y, x)`` coordinates of masked
-        pixels to overlay as black dots (auto-derived from array.mask by caller).
+        Mask overlay. A 2D boolean array on the raster grid (or an autoarray
+        ``Mask2D``) is drawn as a thin contour on the pixel boundary; the
+        legacy form, ``(N, 2)`` ``(y, x)`` coordinates of masked pixels, is
+        overlaid as black dots. Auto-derived from ``array.mask`` by default.
     border
         Array of shape ``(N, 2)`` with ``(y, x)`` border pixel coordinates.
     origin
@@ -148,20 +151,35 @@ def plot_array(
         origin_imshow = _conf_imshow_origin()
 
     # --- autoarray extraction --------------------------------------------------
+    mask_array = None
     array = zoom_array(array)
     try:
         if extent is None:
             extent = array.geometry.extent
-        # The mask-edge overlay derives the edge grid of the mask on EVERY call
-        # (~0.4s on a 2000x100 CTI frame, times ~100 on-the-fly figures per
-        # bypassed fit). PYAUTO_FAST_PLOTS already drops the figure before it
-        # is rasterised or saved, so under it the overlay is never seen:
-        # skip deriving it (PyAutoBrain /ci_speedup, 2026-09-08).
+        # The mask overlay derives from the mask on EVERY call (~0.4s on a
+        # 2000x100 CTI frame, times ~100 on-the-fly figures per bypassed fit).
+        # PYAUTO_FAST_PLOTS already drops the figure before it is rasterised or
+        # saved, so under it the overlay is never seen: skip deriving it
+        # (PyAutoBrain /ci_speedup, 2026-09-08). The mask ARRAY is taken (not
+        # edge coordinates) so the edge can be contoured on the pixel boundary.
         if mask is None and not _FAST_PLOTS:
-            mask = auto_mask_edge(array)
+            mask_array = auto_mask_array(array)
         array = array.native.array
     except AttributeError:
         array = np.asarray(array)
+
+    # An explicit 2D boolean mask on the raster grid (or a Mask2D, which
+    # asarray's to one) is contoured; the legacy (N, 2) edge-coordinate form
+    # stays a dot overlay.
+    if mask is not None:
+        _mask_arr = np.asarray(mask)
+        if (
+            _mask_arr.ndim == 2
+            and _mask_arr.dtype == bool
+            and _mask_arr.shape == array.shape[:2]
+        ):
+            mask_array = _mask_arr
+            mask = None
 
     if array is None or array.size == 0:
         return
@@ -281,6 +299,41 @@ def plot_array(
             alpha=0.5,
             extent=extent,
             aspect="auto",
+            origin=origin_imshow,
+        )
+
+    if mask_array is not None and mask_array.any():
+        # Thin contour on the pixel boundary (black on a white halo), constant
+        # width at any pixel scale -- one dot per edge pixel reads as a sparse
+        # dotted ring on a coarse grid and sits a pixel-centre away from the
+        # true boundary. Contour and imshow register only when the extent is
+        # explicit (with extent=None contour centres pixels half a pixel off
+        # imshow's default frame), so imshow's default pixel frame is built
+        # here when the raster is drawn in pixel-index coordinates.
+        if extent is None:
+            h, w = array.shape[:2]
+            contour_extent = (
+                (-0.5, w - 0.5, h - 0.5, -0.5)
+                if origin_imshow == "upper"
+                else (-0.5, w - 0.5, -0.5, h - 0.5)
+            )
+        else:
+            contour_extent = extent
+        ax.contour(
+            mask_array.astype(float),
+            levels=[0.5],
+            colors="w",
+            linewidths=2.0,
+            alpha=0.7,
+            extent=contour_extent,
+            origin=origin_imshow,
+        )
+        ax.contour(
+            mask_array.astype(float),
+            levels=[0.5],
+            colors="k",
+            linewidths=0.9,
+            extent=contour_extent,
             origin=origin_imshow,
         )
 

@@ -76,6 +76,24 @@ def auto_mask_edge(array) -> Optional[np.ndarray]:
     return None
 
 
+def auto_mask_array(array) -> Optional[np.ndarray]:
+    """Return the 2D boolean mask behind an autoarray structure, for contouring.
+
+    Unlike ``auto_mask_edge`` (edge-pixel coordinates for a dot overlay), this
+    returns the mask itself so ``plot_array`` can draw the edge as a thin
+    contour on the pixel boundary -- a line of constant width at any pixel
+    scale, where one dot per edge pixel reads as a sparse dotted ring on a
+    coarse grid and sits a pixel-centre away from the true boundary.  Returns
+    ``None`` when there is no mask or nothing is masked.
+    """
+    try:
+        if not array.mask.is_all_false:
+            return np.asarray(array.mask, dtype=bool)
+    except AttributeError:
+        pass
+    return None
+
+
 def zoom_array(array):
     """Crop *array* around its mask when ``zoom_around_mask`` is enabled in config.
 
